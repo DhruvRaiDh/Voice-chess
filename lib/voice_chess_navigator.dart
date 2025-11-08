@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'dart:developer' as developer;
+import 'package:permission_handler/permission_handler.dart';
 
 // --- Data Models ---
 enum PieceType { King, Queen, Rook, Bishop, Knight, Pawn }
@@ -17,7 +18,7 @@ class ChessPiece {
 
   @override
   String toString() {
-    return '$color $type';
+    return '${color.toString().split('.').last} $type';
   }
 }
 
@@ -283,24 +284,30 @@ class _ChessScreenState extends State<ChessScreen> {
     return Expanded(
       flex: 6,
       child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Row(
+             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: List.generate(8, (index) => _buildLabel(String.fromCharCode('a'.codeUnitAt(0) + index))),
           ),
           Expanded(
             child: Row(
+               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
                 Column(
+                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: List.generate(8, (index) => _buildLabel((8 - index).toString())),
                 ),
                 Expanded(child: _buildChessBoard()),
                 Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: List.generate(8, (index) => _buildLabel((8 - index).toString())),
                 ),
               ],
             ),
           ),
           Row(
+             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: List.generate(8, (index) => _buildLabel(String.fromCharCode('a'.codeUnitAt(0) + index))),
           ),
         ],
@@ -309,7 +316,9 @@ class _ChessScreenState extends State<ChessScreen> {
   }
 
   Widget _buildLabel(String label) {
-    return Expanded(
+    return SizedBox(
+      width: 40,
+      height: 40,
       child: Center(
         child: Text(
           label,
@@ -398,25 +407,52 @@ class _ChessScreenState extends State<ChessScreen> {
   }
   
   void _handleTextInput(String input) {
-    _moveController.clear();
-    _processMove(input);
+    if(input.isNotEmpty){
+      _moveController.clear();
+      _processMove(input);
+    }
   }
 
   void _listen() async {
     if (!_isListening) {
-      bool available = await _speech.initialize(
-        onStatus: (val) => developer.log('onStatus: $val'),
-        onError: (val) => developer.log('onError: $val'),
-      );
-      if (available) {
-        setState(() => _isListening = true);
-        _speech.listen(
-          onResult: (val) {
-            if (val.hasConfidenceRating && val.confidence > 0) {
-              _handleSpokenText(val.recognizedWords);
-            }
-          },
-        );
+      try {
+        var status = await Permission.microphone.request();
+        if (status.isGranted) {
+          bool available = await _speech.initialize(
+            onStatus: (val) {
+              developer.log('onStatus: $val');
+              if (val == 'notListening' || val == 'done') {
+                setState(() => _isListening = false);
+              }
+            },
+            onError: (val) {
+              developer.log('onError: $val');
+              _speak("Speech recognition error. Please try again.");
+              setState(() => _isListening = false);
+            },
+          );
+
+          if (available) {
+            setState(() => _isListening = true);
+            _speech.listen(
+              onResult: (val) {
+                if (val.hasConfidenceRating && val.confidence > 0 && val.finalResult) {
+                  _handleSpokenText(val.recognizedWords);
+                }
+              },
+              listenFor: const Duration(seconds: 10),
+              pauseFor: const Duration(seconds: 5),
+            );
+          } else {
+            _speak("Speech recognition is not available on this device.");
+          }
+        } else {
+          _speak("Microphone permission is required for voice control.");
+        }
+      } catch (e) {
+        developer.log("Error during speech initialization: $e");
+        _speak("An unexpected error occurred with voice control.");
+        setState(() => _isListening = false);
       }
     } else {
       setState(() => _isListening = false);
@@ -425,32 +461,35 @@ class _ChessScreenState extends State<ChessScreen> {
   }
 
   void _handleSpokenText(String spokenText) {
-    _speech.stop();
-    setState(() => _isListening = false);
-    
     String move = _parseSpokenMove(spokenText);
-    if(move.isNotEmpty) {
-        _processMove(move);
+    if (move.isNotEmpty) {
+      _processMove(move);
     } else {
-        _speak("I did not understand that. Please use algebraic notation, like 'E 2 to E 4'.");
+      _speak("I didn't quite catch that. Please say the move in algebraic notation, like 'E 2 to E 4'.");
     }
   }
-  
-  String _parseSpokenMove(String text) {
-    text = text.toLowerCase().replaceAll(' to ', ' ').replaceAll('-', '');
-    var parts = text.split(' ');
 
-    if (parts.length == 2 && parts[0].length == 2 && parts[1].length == 2) {
-        // "e2 e4"
-        return parts[0] + parts[1];
-    } else if (parts.length == 3 && parts[1] == "to") {
-        // "e2 to e4"
-        return parts[0] + parts[2];
-    } else if (parts.length == 3) {
-        // "pawn to e4" -> needs context
-        // This is a much more complex parsing problem.
-        // For now, we'll stick to simple algebraic notation.
+  String _parseSpokenMove(String text) {
+    developer.log("Parsing spoken text: $text");
+    text = text.toLowerCase().replaceAll(' to ', ' ').replaceAll('-', ' ').replaceAll('  ', ' ');
+
+    List<String> coordinates = [];
+    for (var part in text.split(' ')) {
+      if (part.length == 2 &&
+          part.codeUnitAt(0) >= 'a'.codeUnitAt(0) &&
+          part.codeUnitAt(0) <= 'h'.codeUnitAt(0) &&
+          part.codeUnitAt(1) >= '1'.codeUnitAt(0) &&
+          part.codeUnitAt(1) <= '8'.codeUnitAt(0)) {
+        coordinates.add(part);
+      }
     }
+
+    if (coordinates.length == 2) {
+      developer.log("Parsed move: ${coordinates.join()}");
+      return coordinates.join();
+    }
+    
+    developer.log("Could not parse a valid move from: $text");
     return "";
   }
   
